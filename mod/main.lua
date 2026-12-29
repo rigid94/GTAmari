@@ -106,6 +106,7 @@ local function put_back(item)
   end
   item.entity = game.held(item.entity, item.pin)
   if not game.exists(item.entity) then return game.let_go(item.pin) end
+  item.sunk = nil
   game.detach(item.entity, item.pin == nil)   -- people and cars awake
   game.move(item.entity, item.pos)
   game.turn(item.entity, item.rot)
@@ -124,6 +125,7 @@ local function stop(why)
   ball = nil   -- first, so an error below can't bring us back here
   sound.music(false)
   if b.over then pcall(game.solid, b.over.me, true) end
+  if b.carried then pcall(game.weigh, b.carried, true) end
   if b.pusher then
     pcall(game.pose, b.pusher, false)
     pcall(game.steady, b.pusher, false)
@@ -319,6 +321,23 @@ local function swap(item, offset, rot)
   return true
 end
 
+-- See game.sink. The car may be home again before its time to hide has come.
+local SINK_FRAMES = 4
+local function sink(item)
+  local b, n = ball, 0
+  item.sunk = true
+  game.sink(item.entity, item.pos)
+  local function later()
+    n = n + 1
+    if ball ~= b or not item.sunk or not game.exists(item.entity) then return end
+    if n < SINK_FRAMES then return vh.after(0, later) end
+    game.show(item.entity, false)
+    game.freeze(item.entity, true)
+    item.frozen = true
+  end
+  vh.after(0, later)
+end
+
 -- The Ith thing, the oldest when there are too many, goes inside the ball: at home, but hidden until the mode ends.
 function bury(i)
   local old = table.remove(ball.items, i or 1)
@@ -335,6 +354,11 @@ function bury(i)
     return game.let_go(old.pin)
   end
   game.detach(old.entity, old.pin == nil)   -- people and cars awake
+  if old.car and game.sinks() then
+    sink(old)
+    ball.buried[#ball.buried + 1] = old
+    return
+  end
   game.move(old.entity, old.pos)
   game.turn(old.entity, old.rot)
   game.show(old.entity, false)
@@ -377,6 +401,7 @@ local function take(e, kind, d)
   local offset, rot = stick.place({pos = core_pos(), rot = ball.rot, radius = ball.radius}, item)
   if ball.inflated then offset, item.far = stick.lift(offset, rot, d, ball.scale * ball.base) end
   item.offset, item.offset_rot = offset, rot
+  item.car = kind == "vehicle"
   local _, i = flying(e, model)
   if i then   -- it was on the ball before: home is still where it was first found
     local old = table.remove(ball.loose, i).item
@@ -392,8 +417,12 @@ local function take(e, kind, d)
   if kind == "object" and not i then ball.homes[#ball.homes + 1] = {item = item, pos = item.pos} end
   if size.speck(d, ball.radius, ball.slow) and not item.original then
     ball.buried[#ball.buried + 1] = item
-    game.show(e, false)
-    if not item.pin then game.freeze(e, true) item.frozen = true end
+    if item.car and game.sinks() then
+      sink(item)
+    else
+      game.show(e, false)
+      if not item.pin then game.freeze(e, true) item.frozen = true end
+    end
     ball.radius = size.grow(ball.radius, d)
     ball.count, ball.radii = ball.count + 1, ball.radii + size.radius(d)
     return sound.play("pop")
@@ -414,7 +443,7 @@ local function take(e, kind, d)
   ball.radius, item.grown = size.grow(ball.radius, d)
   ball.count, ball.radii = ball.count + 1, ball.radii + size.radius(d)
   sound.play(size.radius(d) > ball.radius * LARGE and "thud" or "pop")
-  if #ball.items > MOST_ITEMS then bury(smallest()) end
+  if #ball.items > game.most(MOST_ITEMS, ball.slow) then bury(smallest()) end
 end
 
 -- One thing a frame: a person who isn't where they stuck (the game gave them something to do) goes back on the ball.
@@ -460,10 +489,19 @@ local function crash(away, walk)
   end
 end
 
+-- False while the game has little room left for changed things of the map: then only people, cars and walls stick.
+local function spare_change()
+  local yes = game.may_change()
+  if not yes and not ball.tight then
+    ball.tight = true
+    vh.log("no more small things from here on, the game is nearly out of room for them: " .. game.fullness())
+  end
+  return yes
+end
+
 -- One kind of thing after the other, a bit each frame.
-local FULL = 50   -- m of radius: from here nothing more is taken. The game crashed at 57 m with some 1180 things, cause unknown
 local function scan()
-  if ball.radius >= FULL then
+  if ball.radius >= game.full() then
     if not ball.full then
       ball.full = true
       vh.notify("The ball is as big as this city can take. Keep rolling!")
@@ -474,7 +512,10 @@ local function scan()
   if not b.sweep then
     if vh.ticks() < b.scan_at then return end
     local left = game.handles()
-    if left < HANDLES_LOW and vh.ticks() >= b.bury_at and #b.items > (left < HANDLES_OUT and JUST or FULL_LOOK) then
+    if game.spares() and vh.ticks() >= b.bury_at and #b.items > game.most(MOST_ITEMS, b.slow) then
+      b.bury_at = vh.ticks() + BURY_MS
+      bury(smallest())
+    elseif left < HANDLES_LOW and vh.ticks() >= b.bury_at and #b.items > (left < HANDLES_OUT and JUST or FULL_LOOK) then
       b.bury_at = vh.ticks() + BURY_MS
       bury(smallest())
     end
@@ -494,7 +535,7 @@ local function scan()
       return
     end
     local d = e and pickable(e, kind)
-    if d and stick.touches(b, {pos = game.pos(e), rot = game.rot(e), dims = d}) then
+    if d and stick.touches(b, {pos = game.pos(e), rot = game.rot(e), dims = d}) and (kind ~= "object" or spare_change()) then
       take(e, kind, d)
       if ball ~= b then return end   -- it can wait for a copy
     end
@@ -555,7 +596,7 @@ local function stick_piece(p, copy)
   b.radius = size.grow(b.radius, p.dims, map.GROWTH)
   b.count, b.radii = b.count + 1, b.radii + size.radius(p.dims)
   sound.play(size.radius(p.dims) > b.radius * LARGE and "thud" or "pop")
-  if #b.items > MOST_ITEMS then bury(smallest()) end
+  if #b.items > game.most(MOST_ITEMS, b.slow) then bury(smallest()) end
 end
 
 -- The copy takes some frames, and the ball rolls on meanwhile. COPYING: the piece it is made of, one at a time.
@@ -595,7 +636,7 @@ end
 
 local function scan_map()
   local b = ball
-  if b.radius >= FULL then
+  if b.radius >= game.full() then
     b.fit = {}
     return
   end
@@ -641,7 +682,7 @@ local function grow_up(me, swims, dt)
     if b.giant then game.lift(b.giant, 0) end   -- you switched to the other character
     b.giant, b.lifted = me, 0
   end
-  local want = roll.giant(b.count > 0 and b.radii / b.count or 0)
+  local want = math.max(roll.giant(b.count > 0 and b.radii / b.count or 0), game.grown(b.radius))
   b.size = want + (b.size - want) * math.exp(-roll.GROW * dt)
   if math.abs(want - b.size) < 0.01 then b.size = want end
   if math.abs(b.size - b.asked) > 0.01 * b.asked or b.size == want and b.asked ~= want then
@@ -718,6 +759,27 @@ local function walls(move, me)
       if thin then ball.thin_at = ball.last else table.insert(hits, 1, ahead_hit) end
     end
   end
+  return hits
+end
+
+-- The same, but on a PS5 every other frame goes without rays: the walls of the last one, seen from where the ball is now.
+-- SEEN: {hits =, pos =, radius =, way =}, nil when the next frame has to look again.
+local LOOK_ON = 3      -- times as far ahead as this frame goes, for the next one
+local function walls_ahead(move, me)
+  if not game.spares() then return walls(move, me) end
+  local b, way = ball, math.atan(-move.x, move.y)
+  local s = b.seen
+  b.seen = nil
+  if s and s.radius == b.radius and s.sea == (b.sea ~= nil) and s.gone == #b.gone and math.abs(V.wrap(way - s.way)) < 0.2
+    and V.len(move) < s.far and V.dist(b.pos, s.pos) < s.far then
+    local hits, by = {}, V.sub(b.pos, s.pos)
+    for i, h in ipairs(s.hits) do hits[i] = {normal = h.normal, room = h.room + V.dot(by, h.normal)} end
+    if s.thin then b.thin_at = b.last end
+    return hits
+  end
+  local hits = walls(V.scale(move, LOOK_ON), me)
+  b.seen = {hits = hits, pos = b.pos, radius = b.radius, sea = b.sea ~= nil, gone = #b.gone, way = way, far = V.len(move) * 1.4 + 1e-3,
+    thin = b.thin_at == b.last}
   return hits
 end
 
@@ -902,7 +964,10 @@ local function film(p, me, dt)
   end
   c.tilt = camera.ease(c.tilt or 0, c.up or 0, dt)
   rot = camera.tilt(rot, c.tilt)
-  local look, clear = camera.look(rot), room(0)
+  local look = camera.look(rot)
+  c.odd = not c.odd
+  local clear = c.odd and game.spares() and c.clear or room(0)   -- how far back there is room
+  c.clear = clear
   c.distance = clear < c.distance and camera.ease(c.distance, clear, dt, camera.EASE_IN) or clear
   local eye = V.add(pivot, look, -c.distance)
   if ball.sea then eye.z = camera.sea(eye.z, ball.sea.top, p.z < ball.sea.top - roll.DIVED) end
@@ -976,8 +1041,105 @@ local function timed(name, f, ...)
   s.sum, s.n, s.most = s.sum + t, s.n + 1, math.max(s.most, t)
   return r
 end
+local ray = game.ray
+function game.ray(...)
+  if not game.spares() then return ray(...) end
+  return timed("rays", ray, ...)
+end
+-- On a PS5 the log says once a minute where the time went: ms a frame (the longest), and how often a frame. BEGAN: this frame.
+local TELL_MS = 60000
+local told = {at = 0, frames = 0, before = {}}
+local function tell(began, now)
+  if not game.spares() then return end
+  timed("all", function() end)
+  local all = spent.all
+  all.sum = all.sum + os.clock() - began
+  told.frames = told.frames + 1
+  if now - told.at < TELL_MS then return end
+  if told.at > 0 and told.frames > 1 then
+    local list = {}
+    for name, s in pairs(spent) do
+      local was = told.before[name] or {sum = 0, n = 0}
+      list[#list + 1] = {name = name, ms = (s.sum - was.sum) * 1000 / told.frames, most = s.most * 1000, n = (s.n - was.n) / told.frames}
+    end
+    table.sort(list, function(a, b) return a.ms > b.ms end)
+    for i, l in ipairs(list) do list[i] = string.format("%s %.1f (%.0f) x%.1f", l.name, l.ms, l.most, l.n) end
+    vh.log(string.format("time: %d frames of %.0f ms, %s, %d on it: %s", told.frames, (now - told.at) / told.frames, size.text(ball.radius), #ball.items, table.concat(list, ", ")))
+  end
+  if told.at > 0 then vh.log("room: " .. game.fullness()) end
+  told = {at = now, frames = 0, before = {}}
+  for name, s in pairs(spent) do
+    told.before[name] = {sum = s.sum, n = s.n}
+    s.most = 0
+  end
+end
 
 -- You, behind the ball that you drive. Gives where you are then.
+-- The water's surface at AT, nil where there is none. The game only says so when nothing is between the height it is asked
+-- from and the surface, and beside a canal wall there is: so once more from above, and then what you swim in counts.
+local OVER_WATER = 3
+local function surface(at, z, p, swims)
+  local top = game.water(V.new(at.x, at.y, z))
+  if top or not cfg.float then return top end
+  top = game.water(V.new(at.x, at.y, z + OVER_WATER))
+  if top then return top end
+  if swims then
+    if not ball.unseen then
+      ball.unseen = true
+      vh.log(string.format("you swim at %.1f %.1f %.1f, but the game knows no water there: its surface is taken to be at your head", p.x, p.y, p.z))
+    end
+    return math.max(p.z + 0.3, ball.sea and ball.sea.top or -math.huge)
+  end
+end
+
+-- Water carries you: your feet are on it, and you don't weigh anything meanwhile, or you'd sink in between two frames.
+-- FLOOR: the height of the ground there, if any.
+local function carry(p, me, dt, swims, floor)
+  local top = cfg.float and surface(p, p.z, p, swims)
+  local on = top and (not floor or floor < top) and p.z - FEET < top + 3
+  if on then
+    if not ball.carried then
+      ball.carried = me
+      game.weigh(me, false)
+    end
+    return V.new(p.x, p.y, roll.follow(p.z, top + FEET, dt))
+  end
+  if ball.carried then
+    game.weigh(ball.carried, true)
+    ball.carried = nil
+  end
+end
+
+-- In the water in front of a wall it can't climb: up over it, if there is ground behind its edge. True while it does.
+local HOIST_AFTER, HOIST_MS, HOIST = 500, 3000, 9   -- ms without progress; ms it lasts at most; m over the water
+local function hoist(heading, now)
+  local b = ball
+  if b.hoist then
+    if now < b.hoist.till and heading and (b.sea or V.dist(b.pos, b.hoist.pos) < 2 * b.radius + 2) then return true end
+    b.hoist = nil
+  end
+  if not cfg.float or not heading or not b.sea then b.shore = nil return false end
+  local s = b.shore
+  if not s then b.shore = {at = now, pos = b.pos} return false end
+  if now - s.at < HOIST_AFTER then return false end
+  local ahead = V.forward(heading)
+  local gone = V.dot(V.sub(b.pos, s.pos), ahead)
+  b.shore = {at = now, pos = b.pos}
+  if gone >= roll.PACE * 0.3 * HOIST_AFTER / 1000 then return false end
+  local up = V.new(b.pos.x, b.pos.y, b.sea.top + HOIST)
+  for _, far in ipairs({b.radius + 0.5, b.radius + 1.5, 2 * b.radius + 2}) do
+    local over = V.add(up, ahead, far)
+    if solid_ray(up, over, game.WORLD, b.pusher) then return false end   -- a house, not a quay
+    local h = solid_ray(over, V.add(over, V.new(0, 0, -HOIST - 0.5)), game.WORLD, b.pusher)
+    if h and h.normal.z > 0.6 and h.point.z > b.sea.top then
+      b.hoist = {till = now + HOIST_MS, pos = b.pos}
+      vh.log(string.format("out of the water, over a wall of %.1f m", h.point.z - b.sea.top))
+      return true
+    end
+  end
+  return false
+end
+
 function lead(p, me, dt, swims)
   local b = ball
   local ahead = V.forward(b.angle)
@@ -989,7 +1151,9 @@ function lead(p, me, dt, swims)
   local feet = p.z - FEET
   local high = math.max(feet, not b.sea and b.ground or feet) + roll.step(b.radius)   -- the ball may be up on something already
   local floor = solid_ray(V.new(at.x, at.y, high), V.new(at.x, at.y, feet - 4), game.WORLD, me)
-  if swims then   -- the ball is out of the water: up you come after it
+  local wet = carry(V.new(at.x, at.y, p.z), me, dt, swims, floor and floor.point.z)
+  if wet then at.z = wet.z
+  elseif swims and not cfg.float then   -- the ball is out of the water: up you come after it
     if not b.sea and b.ground then at.z = roll.follow(p.z, math.max(p.z, b.ground + FEET), dt) end
   elseif floor and floor.normal.z > 0.5 then at.z = roll.follow(p.z, floor.point.z + FEET, dt) end
   game.move(me, at)
@@ -1053,9 +1217,10 @@ end
 local ROUND_MS, ROUND_EASE = 400, 7   -- how long after going round something its way is smoothed; 1/s
 local OUT = 2.5   -- m/s: how fast a driven ball is eased out of what it touches; all at once is a jolt back
 local function step()
-  local now = vh.ticks()
+  local began, now = os.clock(), vh.ticks()
   local dt = now > ball.last and math.min(game.frame_time() or (now - ball.last) / 1000, 0.05) or 0
   ball.frame = ball.frame + (math.min(now - ball.last, 250) - ball.frame) * 0.05
+  size.GOOD, size.BAD = game.pace(size.GOOD, size.BAD)
   ball.slow = size.slow(ball.slow, ball.frame, dt)
   ball.last = now
   local me = game.me()
@@ -1067,7 +1232,7 @@ local function step()
   game.hurry(me, now - (ball.put_at or -BLOCKED_MS) >= BLOCKED_MS and HURRY or 1)
   if now >= ball.fit_at then p = rescue(p, me, swims) end
   local heading, much, sprint = game.stick()
-  local dives = swims and ball.sea and p.z < ball.sea.top - roll.DIVED   -- you swim down yourself, the ball comes along
+  local dives = not cfg.float and swims and ball.sea and p.z < ball.sea.top - roll.DIVED   -- you swim down yourself, the ball comes along
   if dives then heading = nil end
   ball.pace = ball.pace or 0
   local drive = not dives and (heading ~= nil or ball.pace > 0.3)
@@ -1076,6 +1241,13 @@ local function step()
     game.solid(me, true)
   end
   if drive then   -- the ball leads, see lead()
+  elseif cfg.float and (swims or ball.carried or ball.sea) then   -- you stand still on the water
+    local h = solid_ray(p, V.add(p, V.new(0, 0, -FEET - 1)), game.WORLD, me)
+    local wet = carry(p, me, dt, swims, h and h.point.z)
+    if wet then
+      game.move(me, wet)
+      p = wet
+    end
   elseif not swims then
     if not ball.over then p = timed("walk", walk_through, p, me) end
     p = timed("stride", stride, p, me, dt)
@@ -1106,13 +1278,14 @@ local function step()
     ball.pos, ball.vel = V.new(want.x, want.y, feet + ball.radius), V.new(0, 0, 0)
   else
     local free = move
-    local top = game.water(V.new(ball.pos.x + move.x, ball.pos.y + move.y, p.z))
+    local top = surface(V.add(ball.pos, move), p.z, p, swims)
     -- you climbed out of the water and the ball is still in it: up it comes, whatever quay is in between
     local lift = ball.lift or ball.sea and not swims and feet > ball.sea.top
-    local through = drive and plow(heading, now)
+    local up = drive and hoist(heading, now)
+    local through = up or drive and plow(heading, now)
     local out = drive and not through and back_out(heading, now, dt)
     if out then move, free, through = out, out, true end
-    if not lift and not through then move = roll.slide(move, timed("walls", walls, move, me), drive and OUT * dt) end
+    if not lift and not through then move = roll.slide(move, timed("walls", walls_ahead, move, me), drive and OUT * dt) end
     if drive and heading and not lift and not through and (V.len(move) < 0.8 * V.len(free) or ball.out and now < ball.out.till) then
       local way = timed("around", around, me)
       if way then
@@ -1132,20 +1305,21 @@ local function step()
     local over, under = V.add(at, V.new(0, 0, ball.radius * 0.5)), V.add(at, V.new(0, 0, -ball.radius - 5))
     if lift then over.z = math.max(over.z, feet + 1) end
     if ball.sea then over.z = math.max(over.z, ball.sea.top + roll.climb(ball.radius) + 0.05) end   -- the edge it climbs is over the water
+    if up then over.z = math.max(over.z, (top or ball.sea and ball.sea.top or feet) + HOIST) end
     local h = solid_ray(over, under, game.WORLD + game.OBJECTS, me)
     if not h and #ball.gone == 0 then h = game.ray(over, under, game.WORLD, me) end
     local ground = h and h.point.z or drive and ball.ground or feet
     local was = ball.sea   -- it climbs out from the surface
-    local float = top and roll.float(top, ball.radius, swims and p.z)
+    local float = top and cfg.float and roll.ride(top, ball.radius) or top and roll.float(top, ball.radius, swims and p.z)
     ball.sea = nil
     if float and (not h or float > ground) then
       ball.sea = {top = top, bed = h and h.point.z or under.z}
       ground = float
-    elseif swims and top then ball.sea = {top = top, bed = ground} end
+    elseif swims and top and not cfg.float then ball.sea = {top = top, bed = ground} end
     -- a ball that has just grown is still sunk in: what it stood on counts, not its lowest point
     local low = math.max(ball.pos.z - ball.radius, ball.ground or -math.huge)
     if was and drive then low = math.max(low, was.top) end
-    if not lift and not ball.sea and not roll.climbable(ground - low, ball.radius) then
+    if not lift and not up and not ball.sea and not roll.climbable(ground - low, ball.radius) then
       if ball.thin_at == now or through then ground = low else at, move, ground = ball.pos, V.new(0, 0, 0), low end
     end
     ball.ground = ground
@@ -1185,6 +1359,7 @@ local function step()
     ball.map_at = now + MAP_MS
     game.map_ask(ball.pos, ball.radius + 12, ball.radius * map.LEAST, map.LONGEST)
   end
+  tell(began, now)
   if not race(dt) then hud() end
 end
 

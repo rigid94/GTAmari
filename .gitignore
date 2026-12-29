@@ -11,3 +11,4 @@ mod/*.ini
 *.tmp
 plugin/out/
 plugin/*.asi
+plugin/test/out/

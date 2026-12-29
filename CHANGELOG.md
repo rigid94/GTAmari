@@ -1,5 +1,10 @@
 # Changelog
 
+## PS5 0.1 (this fork, from 0.1.2)
+
+- Runs on a PS5 under VIModLoader, buildings and growing too. See [PS5.md](PS5.md).
+- Water carries the ball and you, and the ball climbs out over canal walls (`float`, on by default). Idea: David.
+
 ## 0.1.2
 
 - Works with ViceHook 0.31.0 and newer too. It refused to start there: "a buffer isn't where it was expected".

@@ -212,8 +212,45 @@ function W.models()
   W.model(BALL, {min = V.new(-0.35, -0.35, -0.35), max = V.new(0.35, 0.35, 0.35)})
 end
 
+-- The same world on a PS5: none of the PC's code or tables, and the PS5 game's table of models at its own addresses, with
+-- a bit for each record that counts. For the tests that follow in this one: call it after W.load.
+local PC_MODEL
+function W.ps5()
+  local text = assert(io.open("mod/game.lua")):read("a")
+  local line = assert(text:match("name = \"01%.002%.001\"(.-)}"), "no PS5 addresses")
+  local at = {}
+  for name, v in line:gsub("_", ""):gmatch("(%u+) = (0x%x+)") do at[name] = math.tointeger(tonumber(v)) end
+  W.ps5_at = at
+  local base, m = fake.game_base, fake.memory
+  local bits = {}
+  local function move()
+    local first, last = base + TABLE, base + TABLE + 8 + 0x58 * BUCKETS
+    local moved = {}
+    for from, bytes in pairs(m) do
+      if from >= first and from <= last then moved[from] = bytes end
+    end
+    for from, bytes in pairs(moved) do m[from], m[from - first + at.TABLE] = nil, bytes end
+    for i = 1, W.slots do
+      if bits[i] == nil then bits[i] = true end
+    end
+    for byte = 0, W.slots // 8 do
+      local v = 0
+      for bit = 0, 7 do if bits[byte * 8 + bit] then v = v | 1 << bit end end
+      m[0x50000000 + byte] = string.char(v)
+    end
+  end
+  m[at.POOL], m[at.STRIDE], m[at.THERE] = string.pack("<i8", 0x40000000), string.pack("<I4", 16), string.pack("<i8", 0x50000000)
+  for from in pairs(m) do if from >= base and not (from >= base + TABLE and from <= base + TABLE + 8 + 0x58 * BUCKETS) then m[from] = nil end end
+  move()
+  PC_MODEL = PC_MODEL or W.model
+  W.model = function(key, box) PC_MODEL(key, box) move() return W.slots end
+  W.forget = function(slot) bits[slot] = false move() end   -- its record is no longer there
+  return W.model(fake.mod_vh.model_key(fake.player), {min = V.new(-0.9, -0.3, -1), max = V.new(0.9, 0.3, 0.9)})
+end
+
 -- What the mod spawned last, at first the ball: a script's own object needs no pin (it gets its real shape as it is spawned, before the mod measures it).
 function W.load(big)   -- BIG: the ball's radius, else its own
+  W.model = PC_MODEL or W.model
   W.setup()
   fake.load("mod")
   local spawn, g = fake.mod_vh.spawn_object, fake.modules.game

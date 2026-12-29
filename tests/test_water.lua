@@ -7,6 +7,7 @@ local function coast()
   W.load()
   W.walls = {{min = V.new(-500, -500, -20), max = V.new(500, 5, 0)}, {min = V.new(-500, 5, -20), max = V.new(500, 500, -8)}}
   W.sea = {top = -0.5, from = 5}
+  fake.files["gtamari.ini"] = "float = off\n"   -- the tests of FLOAT are at the end
 end
 local function on() fake.press("PAGEDOWN") if not fake.mod_vh.exports.is_active() then error(fake.last_note(), 2) end end
 
@@ -65,4 +66,58 @@ test("the stick rolls the ball through a pool and out again, you behind it", fun
   for _ = 1, 420 do fake.frame() end
   ok(W.ball.pos.y > 18, "out of it: " .. W.ball.pos.y .. " z " .. W.ball.pos.z)
   ok(fake.player.pos.y > 15 and fake.player.pos.z > 0.5, "you too: " .. fake.player.pos.y .. " " .. fake.player.pos.z)
+end)
+
+local function carried()
+  coast()
+  fake.files["gtamari.ini"] = nil
+  W.view = V.new(0, 0, 0)
+end
+local function drive(n)
+  fake.pad_state = {lx = 0, ly = 1}
+  for _ = 1, n do fake.frame() end
+end
+
+test("water carries the ball and you, and lets go of you at the end", function()
+  carried()
+  local weight = {}
+  fake.natives["ENTITY::SET_ENTITY_HAS_GRAVITY"] = function(e, yes) assert(e == fake.player) weight[#weight + 1] = yes end
+  on()
+  drive(300)
+  ok(fake.player.pos.y > 8, "out on the water: " .. fake.player.pos.y)
+  ok(math.abs(fake.player.pos.z - 0.5) < 0.05, "your feet are on it: " .. fake.player.pos.z)
+  ok(W.ball.pos.z > -0.5 + 0.2, "the ball too: " .. W.ball.pos.z)
+  fake.pad_state = {lx = 0, ly = 0}
+  for _ = 1, 60 do fake.player.pos.z = fake.player.pos.z - 0.02 fake.frame() end
+  ok(math.abs(fake.player.pos.z - 0.5) < 0.05, "standing still as well: " .. fake.player.pos.z)
+  eq(weight[#weight], false, "no weight")
+  fake.press("PAGEDOWN")
+  eq(weight[#weight], true, "weight again")
+end)
+
+test("a small ball gets out over a canal wall far too high to climb, but not up a house", function()
+  for _, high in ipairs({3, 30}) do
+    carried()
+    W.sea.to = 15
+    W.walls[2].max.y = 15
+    W.walls[3] = {min = V.new(-500, 15, -20), max = V.new(500, 500, high)}
+    on()
+    drive(700)
+    if high == 3 then
+      ok(W.ball.pos.y > 17 and W.ball.pos.z > 3, "out: " .. W.ball.pos.y .. " " .. W.ball.pos.z)
+      ok(fake.player.pos.y > 15 and math.abs(fake.player.pos.z - 4) < 0.1, "you too: " .. fake.player.pos.y .. " " .. fake.player.pos.z)
+    else
+      ok(W.ball.pos.y < 15 and W.ball.pos.z < 1, "still in front of it: " .. W.ball.pos.y .. " " .. W.ball.pos.z)
+    end
+  end
+end)
+
+test("you sink in water the game doesn't tell of: up you both come", function()
+  carried()
+  fake.natives["WATER::GET_WATER_HEIGHT"] = function() return false end
+  fake.player.pos = V.new(0, 20, -1.5)
+  on()
+  drive(200)
+  ok(fake.player.pos.z > -0.7, "you: " .. fake.player.pos.z)
+  ok(W.ball.pos.z > -1.2, "the ball: " .. W.ball.pos.z)
 end)

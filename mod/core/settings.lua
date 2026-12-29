@@ -2,7 +2,7 @@
 local S = {}
 
 S.FILE = "gtamari.ini"
-S.DEFAULTS = {key = "PAGEDOWN", volume = 100, music = 50, music_file = "", sounds = "", ball = "prop_am_swissball_01a", camera = true, timer = true, streets = false, character = ""}
+S.DEFAULTS = {key = "PAGEDOWN", volume = 100, music = 50, music_file = "", sounds = "", ball = "prop_am_swissball_01a", camera = true, timer = true, streets = false, float = true, character = ""}
 
 -- What the file says when the mod makes it. A test checks that it gives the defaults.
 S.TEXT = [[
@@ -37,6 +37,9 @@ timer = on
 
 # on: a ball over 10 m also picks up streets, ground and bridge decks. off: it rolls over them
 streets = off
+
+# on: water carries the ball and you, and the ball climbs out over canal walls. off: you swim and dive with it
+float = on
 
 # The model you play as during a round: a VicePeds custom character (mods\Custom Characters)
 # such as csw_rivet_10 (characters\rivet.glb in the source), or any ped model. Empty: you stay your own character.

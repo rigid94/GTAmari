@@ -1,5 +1,8 @@
 # GTAmari
 
+> **This is a fork that also runs on a PS5.** How to install it there and what to expect: [PS5.md](PS5.md). For the PC,
+> use the original, [StackOwOFlow/GTAmari](https://github.com/StackOwOFlow/GTAmari).
+
 Katamari Damacy-like gameplay mod for GTA VI's story mode, with its own character, music and sounds. Turn it on and a ball appears in front of you. Push it around, and whatever
 is small enough sticks to it. The ball grows, so bigger things stick next: signs and hydrants, then people and cars, then
 trees and whole buildings. Turn it off and everything goes back to where it was found.
@@ -100,6 +103,7 @@ The mod makes `gtamari.ini` in its own folder the first time it runs. Delete it 
 | `camera` | `on` | A camera that moves back as the ball grows. `off`: the game's own |
 | `timer` | `on` | The clock. `off`: roll as long as you like, the goals stay |
 | `streets` | `off` | `on`: a ball over 10 m picks up streets, ground and bridge decks too. `off`: it rolls over them |
+| `float` | `on` | Water carries the ball and you, and the ball climbs out over canal walls. `off`: you swim and dive with it |
 
 All but `key` count from the next time you turn the mode on. [docs/CUSTOMIZING.md](docs/CUSTOMIZING.md) shows how to use
 your own music, sounds and characters.

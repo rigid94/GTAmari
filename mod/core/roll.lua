@@ -103,6 +103,9 @@ R.DIVED = 1.0         -- m under the surface: you are diving, and the ball comes
 -- The height of a ball's lowest point in water with its surface at TOP: half sunk, or beside a diver at height Z.
 function R.float(top, radius, z) return (z and z < top - R.DIVED and z or top) - radius end
 
+-- The same when water carries it: only a bit of it is wet.
+function R.ride(top, radius) return top - math.min(0.3, radius * 0.15) end
+
 R.SLACK = 0.2         -- m the player may come nearer before being put back. Someone put back every frame can't even turn round.
 -- Where the player must stand so the ball is not on top of them, or nil when they are fine.
 function R.push_back(player, ball, radius, giant, body)

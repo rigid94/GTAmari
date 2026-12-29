@@ -1,4 +1,5 @@
 -- The game layer: every native the mod uses, behind plain functions. Checked against ViceHook 0.30.0 to 0.36.0's source.
+-- Also runs on a PS5 under VIModLoader, where the game's memory is laid out differently: see "on a PS5".
 local V = require("core.vec")
 local S = require("core.size")
 local G = {}
@@ -36,6 +37,7 @@ end
 local HIT, POINT, NORMAL, ENTITY = 0, 32, 64, 96   -- the four answers of GET_SHAPE_TEST_RESULT
 local out, cell
 local known_build   -- see "sizes"
+local on_ps5 = false   -- set by known_build
 
 -- Before anything else. False and why when this ViceHook can't be used safely.
 function G.init()
@@ -78,7 +80,80 @@ function G.solid(e, on) native("ENTITY::SET_ENTITY_COLLISION", e, on, on, false)
 -- Each thing a script spawned holds one of 400 places in a table of the game until it is deleted, and the game ends
 -- itself when they run out. Are there N left, and SPARE more?
 local PLACES = 0x7BC4FD8
+-- On a PS5 the same two tables are elsewhere (PS5, below): its game makes them as "CScriptEntityExtension" and
+-- "fwScriptGuid". When they don't look right the mod counts what it takes itself and stays far from both limits: OURS
+-- things of its own, and FOUND handles for each step of vh.ticks (15 ms).
+local OURS, FOUND = 150, 1100
+local spawned, given, given_at = {}, 0, -1
+local function gave(n)
+  local now = vh.ticks()
+  if now ~= given_at then given, given_at = 0, now end
+  given = given + n
+end
+local function own_places()
+  for i = #spawned, 1, -1 do
+    if not G.exists(spawned[i]) then table.remove(spawned, i) end
+  end
+  return #spawned
+end
+-- m of radius: from here the ball takes nothing more. The game crashed at 57 m with some 1180 things, cause unknown.
+-- On a PS5 25 m is a first step, and 10 without the game's own counters.
+local ps5_places, ps5_handles   -- where those are; nil: they don't look right, or this is a PC
+function G.full() return not on_ps5 and 50 or ps5_places and 25 or 10 end
+
+-- All and used of the table that AT points to, nil when it doesn't look like one.
+local function counters(at)
+  local p = at and vh.mem_read(at, 8)
+  local t = p and vh.mem_read(string.unpack("<I8", p), 20)
+  if not t then return nil end
+  local all, used = string.unpack("<I4I4", t, 13)
+  if all < 100 or all > 100000 or used > all then return nil end
+  return all, used
+end
+-- Two more tables, one for things of the map that were changed, one for the parts of the map those are in. The game ends
+-- itself when either is full (it did, at a 32 m ball). TIGHT: this share of a table stays free.
+local ps5_changed = {}
+local TIGHT = 0.15
+local function table_of(at)
+  local p = at and vh.mem_read(at, 8)
+  local t = p and vh.mem_read(string.unpack("<I8", p), 20)
+  if not t then return nil end
+  local all, used = string.unpack("<I4I4", t, 13)
+  if all < 8 or all > 1000000 or used > all then return nil end
+  return all, used
+end
+-- May the ball take one more thing of the map? Without a table to read: yes.
+function G.may_change()
+  for _, at in ipairs(ps5_changed) do
+    local all, used = table_of(at)
+    if all and all - used < math.max(4, all * TIGHT) then return false end
+  end
+  return true
+end
+-- For the log: how full all four are.
+function G.fullness()
+  if not on_ps5 then return "" end
+  local s = {}
+  for _, t in ipairs({{"places", ps5_places}, {"handles", ps5_handles}, {"map parts", ps5_changed[1]}, {"map things", ps5_changed[2]}}) do
+    local all, used = table_of(t[2])
+    s[#s + 1] = string.format("%s %s/%s", t[1], used, all)
+  end
+  return table.concat(s, ", ")
+end
+local function ps5_counters(v)
+  ps5_places, ps5_handles, ps5_changed = nil, nil, {v.PARTS_CHANGED, v.THINGS_CHANGED}
+  local all, used = counters(v.PLACES)
+  local most, taken = counters(v.HANDLES)
+  vh.log(string.format("PS5: things of scripts %s of %s, handles %s of %s", used, all, taken, most))
+  if all and most then ps5_places, ps5_handles = v.PLACES, v.HANDLES end
+end
+
 function G.room(n, spare)
+  if on_ps5 then
+    local all, used = counters(ps5_places)
+    if all then return used + n + spare <= all end
+    return own_places() + n + spare <= OURS
+  end
   local at = vh.mem_read(vh.game_base() + PLACES, 8)
   local t = at and vh.mem_read(string.unpack("<I8", at), 20)
   if not t then return true end
@@ -92,6 +167,16 @@ local HANDLES = 0x98F84A0
 -- Reading it is slow, so with plenty left (MANY) the last answer counts for 100 ms.
 local MANY, left, left_at = 700, 0, 0
 function G.handles()
+  if on_ps5 then
+    if left > MANY and vh.ticks() - left_at < 100 then return left end
+    local all, used = counters(ps5_handles)
+    if all then
+      left, left_at = all - used, vh.ticks()
+      return left
+    end
+    gave(0)
+    return FOUND - given - #spawned
+  end
   if left > MANY and vh.ticks() - left_at < 100 then return left end
   local at = vh.mem_read(vh.game_base() + HANDLES, 8)
   local t = at and vh.mem_read(string.unpack("<I8", at), 20)
@@ -104,7 +189,23 @@ end
 function G.spawn(model, at)
   local e = vh.spawn_object(model, at)
   if e then native("ENTITY::FREEZE_ENTITY_POSITION", e, true) end
+  if e and on_ps5 then spawned[#spawned + 1] = e end
   return e
+end
+-- On a PS5 a ray costs a lot more: some of them only go out every other frame.
+function G.spares() return on_ps5 end
+-- On a PS5 fewer things show on the ball at once: each costs the game time in every frame.
+-- SLOW: 0 to 1, how slow the game is.
+function G.most(n, slow) return on_ps5 and math.min(n, 120 - math.floor(60 * (slow or 0))) or n end
+-- A PS5 shows 30 frames a second when all is well: only from here on is it slow. GOOD, BAD: ms a frame.
+function G.pace(good, bad) if on_ps5 then return 36, 45 end return good, bad end
+-- On a PS5 parts of a car that was hidden the moment it left the ball stayed in the air. So cars go UNDER the ground
+-- first, still shown, and are hidden once the game has drawn them there. True when E was moved.
+local UNDER = 30   -- m
+function G.sinks() return on_ps5 end
+function G.sink(e, pos)
+  G.solid(e, false)
+  G.move(e, V.new(pos.x, pos.y, pos.z - UNDER))
 end
 -- Only for what the mod spawned itself. True when the game was told: the thing is gone a moment later.
 function G.delete(e)
@@ -187,7 +288,91 @@ function G.see(e, on) native("ENTITY::SET_ENTITY_VISIBLE", e, on) end
 function G.twin(e) return G.spawn(vh.model_key(e), G.pos(e)) end
 
 -- False when the game couldn't: the call faults for a few objects (ViceHook catches it).
+-- On a PS5 nobody catches it, and the game is gone. The native looks up one of the thing's parts (the one that remembers
+-- it has to be drawn anew) when it and PARENT are in different places, and writes to it without asking whether it has
+-- one. So that is asked here first, the way the game does: from the handle to the object, from the object to its part.
+local ps5_objects, ps5_parts   -- where the two tables are; nil: not proven, or a PC
+local function u64(at) local s = vh.mem_read(at, 8) return s and string.unpack("<i8", s) end
+local function u32(at) local s = vh.mem_read(at, 4) return s and string.unpack("<I4", s) end
+local function rotl(x, n) return x << n | x >> (64 - n) end
+local function mix(k)
+  k = (k ~ k >> 33) * 0xff51afd7ed558ccd
+  k = (k ~ k >> 33) * 0xc4ceb9fe1a85ec53
+  return k ~ k >> 33
+end
+-- MurmurHash3's 128 bits of the handle's 16 bytes, the first half.
+function G.handle_hash(a, b)
+  local C1, C2 = 0x87c37b91114253d5, 0x4cf5ad432745937f
+  local h1 = rotl(rotl(a * C1, 31) * C2, 27) * 5 + 0x52dce729
+  local h2 = (rotl(rotl(b * C2, 33) * C1, 31) + h1) * 5 + 0x38495ab5
+  h1, h2 = h1 ~ 16, h2 ~ 16
+  h1 = h1 + h2
+  h2 = h2 + h1
+  return mix(h1) + mix(h2)
+end
+-- Groups of 16: a byte for each (0x80: empty, else 7 bits of the hash), then handle and record. The record has the object.
+local GROUP, GROUPS_MOST = 0x190, 64
+local function object_at(tables, e)
+  local a, b = tostring(e):match("^entity 0?[xX]?(%x+):0?[xX]?(%x+)$")
+  a, b = hex(a), hex(b)
+  local n, first = u32(tables), u64(tables + 8)
+  if not a or not b or not n or not first or n == 0 or n & n - 1 ~= 0 then return nil end
+  local h, want = G.handle_hash(a, b) & 0xFFFFFFFF, string.pack("<i8i8", a, b)
+  local at = h >> 7
+  for _ = 1, math.min(n, GROUPS_MOST) do
+    local group = vh.mem_read(first + (at & n - 1) * GROUP, GROUP)
+    if not group then return nil end
+    for i = 1, 16 do
+      local from = 0x11 + (i - 1) * 24
+      if group:byte(i) == h & 0x7F and group:sub(from, from + 15) == want then
+        local record = string.unpack("<i8", group, from + 16)
+        return record ~= 0 and u64(record + 0x18) or nil
+      end
+    end
+    if group:sub(1, 16):find("\x80", 1, true) then return nil end
+    at = at + 1
+  end
+end
+-- Has the object with this NUMBER the part that the native writes to?
+local function has_part(number)
+  local kind = ps5_parts + (number >> 17 & 31) * 0x238
+  local each, column = u32(kind + 0x14), vh.mem_read(kind + 0x68, 1)
+  if not each or not column then return false end
+  column = column:byte()
+  if each == 0 or column == 0xFF then return false end
+  local rows = u64(kind + 0x20)
+  local row = rows and vh.mem_read(rows + ((number & 0x1FFFF) * each + column) * 2, 2)
+  return row ~= nil and row ~= "\xFF\xFF"
+end
+local unsafe = 0
+local function attachable(e, parent)
+  if not ps5_objects then return true end
+  local a, b = object_at(ps5_objects, e), object_at(ps5_objects, parent)
+  if not a or not b then return false end
+  local one, other = vh.mem_read(a + 0x9C, 8), u32(b + 0xA0)
+  if not one or not other then return false end
+  local number, place = string.unpack("<I4I4", one)
+  if place == other or has_part(number) then return true end
+  unsafe = unsafe + 1
+  if unsafe <= 20 then vh.log(string.format("PS5: a thing the game can't attach, model 0x%X: a copy goes on the ball", vh.model_key(e))) end
+  return false
+end
+-- The tables are right when your own character is found, and is where the game says you are.
+local function ps5_proof(v)
+  ps5_objects, ps5_parts = nil, nil
+  local me = G.me()
+  local at = object_at(v.OBJECTS, me)
+  local s = at and vh.mem_read(at + 0x70, 16)
+  local x, y, z, i, j
+  if s then x, y, z, i, j = string.unpack("<fffi2i2", s) end
+  local p = G.pos(me)
+  local good = s and math.abs(x + 32 * i - p.x) < 2 and math.abs(y + 32 * j - p.y) < 2 and math.abs(z - p.z) < 3
+  if good then ps5_objects, ps5_parts = v.OBJECTS, v.PARTS end
+  vh.log("PS5: things are " .. (good and "checked before they go on the ball" or "NOT checked before they go on the ball: you weren't found"))
+end
+
 function G.attach(e, parent, offset, rot)
+  if on_ps5 and not attachable(e, parent) then return false end
   pcall(native, "ENTITY::ATTACH_ENTITY_TO_ENTITY", e, parent, 0, offset, rot, false, false, false, false, 2)
   return native("ENTITY::IS_ENTITY_ATTACHED", e)
 end
@@ -230,7 +415,9 @@ G.SWEEPS = #KINDS
 function G.sweep(at, radius, k)
   local set = native("ITEMSET::CREATE_ITEMSET", true)
   native("ENTITY::_GET_ENTITIES_NEAR_POINT", at, radius, set, KINDS[k][2])
-  return {set = set, kind = KINDS[k], i = 0, n = native("ITEMSET::GET_ITEMSET_SIZE", set)}
+  local n = native("ITEMSET::GET_ITEMSET_SIZE", set)
+  if on_ps5 then gave(n) end
+  return {set = set, kind = KINDS[k], i = 0, n = n}
 end
 function G.next(s)
   if s.i >= s.n then return nil end
@@ -269,16 +456,54 @@ end
 -- Buildings and walls are no entities to the natives. GTAmariMap.asi (plugin/map.cpp) finds and hides them; without it
 -- no list ever comes and the ball leaves them alone.
 
+-- On a PS5 an event holds 255 characters, so the plugin says where in memory its answer is (Answer in plugin/map.cpp),
+-- NUMBER tells an answer that was overwritten meanwhile, and what it takes in at once is 16 events a frame.
+local PIECE, PIECES, CHUNK = "<I8I8I4I4" .. string.rep("f", 18), 96, 4096
+local function pieces(v)
+  if type(v) ~= "table" then return nil end
+  if v.list then return v.list end
+  local at, count = type(v.at) == "string" and hex(v.at), math.tointeger(v.count)
+  if not at or not count or count < 0 or count > PIECES then return nil end
+  local parts, size = {}, 8 + count * string.packsize(PIECE)
+  for from = 0, size - 1, CHUNK do
+    local bytes = vh.mem_read(at + from, math.min(CHUNK, size - from))
+    if not bytes then return nil end
+    parts[#parts + 1] = bytes
+  end
+  local bytes = table.concat(parts)
+  local number, there = string.unpack("<I4I4", bytes)
+  if number ~= v.number or there ~= count then return nil end
+  local list = {}
+  for i = 1, count do
+    local p = {string.unpack(PIECE, bytes, 9 + (i - 1) * string.packsize(PIECE))}
+    list[i] = {key = string.format("0x%X", p[1]), e = string.format("0x%X", p[2]), i = p[3], n = p[4], m = table.move(p, 5, 16, 1, {}),
+      lo = table.move(p, 17, 19, 1, {}), hi = table.move(p, 20, 22, 1, {})}
+  end
+  return list
+end
+-- What is to be hidden and found no room among the events waits for the next frame.
+local late = {}
+local function hide(e) return vh.emit("gtamap_take", {e = e}) ~= false end
+vh.on_frame(function() while late[1] and hide(late[1]) do table.remove(late, 1) end end)
+
 -- F gets each list of pieces, some frames after G.map_ask.
-function G.map_listen(f) vh.on("gtamap_list", function(_, v) if type(v) == "table" and v.list then f(v.list) end end) end
+local function answer(name, f)
+  vh.on(name, function(_, v)
+    local list = pieces(v)
+    if list then f(list) end
+  end)
+end
+function G.map_listen(f) answer("gtamap_list", f) end
 function G.map_ask(at, radius, least, most)
   vh.emit("gtamap_near", {x = at.x, y = at.y, z = at.z, r = radius, least = least, most = most})
 end
-function G.map_hide(e) vh.emit("gtamap_take", {e = e}) end
+function G.map_hide(e) if late[1] or not hide(e) then late[#late + 1] = e end end
 -- F gets all the pieces of a row, after G.map_row.
-function G.map_whole(f) vh.on("gtamap_whole", function(_, v) if type(v) == "table" and v.list then f(v.list) end end) end
+function G.map_whole(f) answer("gtamap_whole", f) end
 function G.map_row(e) vh.emit("gtamap_row", {e = e}) end
-function G.map_back() vh.emit("gtamap_back", {}) end
+local back = false   -- it found no room either
+function G.map_back() late, back = {}, vh.emit("gtamap_back", {}) == false end
+vh.on_frame(function() if back then G.map_back() end end)
 -- Copies come from the plugin: vh.spawn_object holds up all of Lua until the game has made one, 2 to 6 frames in which the
 -- ball and the camera stood still. WAITING: by number, true, then what came.
 local MADE_MS = 3000
@@ -333,6 +558,8 @@ function G.water(at)
   return out.buf:vector(out.skip + POINT).x   -- one number, the first
 end
 -- You, S times your own size: the plugin does it, and tells F(size) when it has.
+-- On a PS5 you also grow with the ball itself, for a RADIUS of over 4 m: with few big things on it you never would.
+function G.grown(radius) return on_ps5 and math.max(1, radius / 4) or 1 end
 function G.resize(s) vh.emit("gtamap_size", {size = s}) end
 -- The ball E is drawn S times its own size, by the plugin; nil: no ball any more. What is attached to it moves out by S as
 -- well, but keeps its own size. F gets the size once it is so.
@@ -425,6 +652,7 @@ function G.frame_time()
 end
 
 -- PED walks and runs RATE times as fast. Counts for one frame.
+function G.weigh(e, on) native("ENTITY::SET_ENTITY_HAS_GRAVITY", e, on) end
 function G.hurry(ped, rate) native("PED::SET_PED_MOVE_RATE_OVERRIDE", ped, rate) end
 
 function G.swimming(ped) return native("PED::IS_PED_SWIMMING", ped) or native("PED::IS_PED_SWIMMING_UNDER_WATER", ped) end
@@ -479,7 +707,7 @@ local function read(at, fmt)
   if bytes then return string.unpack(fmt, bytes) end
 end
 
-function known_build()
+local function known_pc()
   for at, code in pairs(CODE) do
     local bytes = vh.mem_read(vh.game_base() + at, #code // 2)
     if not bytes or bytes:gsub(".", function(c) return string.format("%02x", c:byte()) end) ~= code then return false end
@@ -487,8 +715,61 @@ function known_build()
   return true
 end
 
-local function model_box(key)
-  local base = vh.game_base()
+-- ---- on a PS5 --------------------------------------------------------------------------------------------------
+-- VIModLoader answers vh.mem_read for the PS5 game's own addresses, and the tables are built as on the PC. Where they
+-- are comes from VIModLoader's game/<version>/host_look.h. The game's code can't be read there, so the proof is in the
+-- answer: your own character has to be in the table and as big as a person, or the usual ball has to be round.
+-- THERE: a bit for each slot, 1 when its record counts.
+local PS5 = {
+  {name = "01.002.001", TABLE = 0xE961800, POOL = 0xEB58058, STRIDE = 0xEB58060, THERE = 0xEB58078,
+    PLACES = 0xC7534B0, HANDLES = 0xEB58108, OBJECTS = 0xEB58148, PARTS = 0xEB6F6F0,
+    PARTS_CHANGED = 0xC6FCFD8, THINGS_CHANGED = 0xC6FCFE8},
+}
+local base_at, there_at   -- what the addresses count from: nil, the image's start
+local model_box
+
+local function person(d)
+  local x, y, z = d.max.x - d.min.x, d.max.y - d.min.y, d.max.z - d.min.z
+  return x > 0.2 and x < 3 and y > 0.1 and y < 3 and z > 1.2 and z < 2.8
+end
+local function round(d)
+  local x, y, z = d.max.x - d.min.x, d.max.y - d.min.y, d.max.z - d.min.z
+  local least, most = math.min(x, y, z), math.max(x, y, z)
+  return least > 0.3 and most < 1.5 and most / least < 1.15
+end
+local BALL = 0x3825F6DC8F9E6116   -- prop_am_swissball_01a
+local function known_ps5()
+  local me = G.me()
+  if not G.exists(me) then return false end
+  local pc = {TABLE, POOL, STRIDE}
+  for _, v in ipairs(PS5) do
+    base_at, there_at, TABLE, POOL, STRIDE = 0, v.THERE, v.TABLE, v.POOL, v.STRIDE
+    for _, proof in ipairs({{"your character", vh.model_key(me), person}, {"the ball", BALL, round}}) do
+      local what, key, right = table.unpack(proof)
+      local good, d = pcall(model_box, key)
+      if good and d then
+        local yes = right(d)
+        vh.log(string.format("PS5, game %s: %s is %.2f %.2f %.2f to %.2f %.2f %.2f, %s", v.name, what,
+          d.min.x, d.min.y, d.min.z, d.max.x, d.max.y, d.max.z, yes and "as it should be" or "not as it should be"))
+        if yes then
+          on_ps5 = true
+          ps5_counters(v)
+          ps5_proof(v)
+          return true
+        end
+      else
+        vh.log("PS5, game " .. v.name .. ": " .. what .. " isn't in the table of models" .. (good and "" or ": " .. tostring(d)))
+      end
+    end
+  end
+  base_at, there_at = nil, nil
+  TABLE, POOL, STRIDE = table.unpack(pc)
+  return false
+end
+function known_build() return on_ps5 or known_pc() or known_ps5() end
+
+function model_box(key)
+  local base = base_at or vh.game_base()
   local buckets = read(base + TABLE + 4, "<I4")
   if not buckets or buckets == 0 then return nil end
   local at = base + TABLE + BUCKET * (((key >> 1) % buckets * 2 + (key & 1)) % buckets)   -- KEY is unsigned
@@ -498,6 +779,11 @@ local function model_box(key)
   for i = 0, keys and n - 1 or -1 do
     if string.unpack("<i8", keys, i * 8 + 1) == key then
       local slot = read(read(at + 0x20, "<i8") + i * 4, "<I4")
+      if there_at then
+        local bits, n = read(there_at, "<i8"), slot and slot & 0x3FFFFF
+        local byte = bits and n and read(bits + n // 8, "<B")
+        if not byte or byte >> n % 8 & 1 == 0 then return nil end
+      end
       local pool, stride = read(base + POOL, "<i8"), read(base + STRIDE, "<I4")
       local record = slot and pool and stride and read(pool + (slot & 0x3FFFFF) * stride, "<i8")
       if not record or record == 0 then return nil end
