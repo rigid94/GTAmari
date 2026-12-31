@@ -1,8 +1,9 @@
 # Changelog
 
-## Not released yet
+## PS5 0.2
 
-- A big ball no longer disappears when the camera is far back: it and what is on it are drawn from further away.
+- A big ball no longer disappears when the camera is far back: the game stopped drawing it 90 m away. It and what is on it
+  are now drawn from further away. Seen to work on a PS5.
 
 ## PS5 0.1 (this fork, from 0.1.2)
 
