@@ -284,6 +284,9 @@ end
 function G.freeze(e, on) native("ENTITY::FREEZE_ENTITY_POSITION", e, on) end
 function G.visible(e) return native("ENTITY::IS_ENTITY_VISIBLE", e) end
 function G.see(e, on) native("ENTITY::SET_ENTITY_VISIBLE", e, on) end
+-- How far away the camera can be before the game stops drawing E, whole m. It goes by E's own size, not by what we make of it.
+function G.seen_from(e) return native("ENTITY::GET_ENTITY_LOD_DIST", e) or 0 end
+function G.see_from(e, m) native("ENTITY::SET_ENTITY_LOD_DIST", e, m) end
 -- Another one of the same model, or nil. It waits some frames, so only pinned handles are good after it.
 function G.twin(e) return G.spawn(vh.model_key(e), G.pos(e)) end
 

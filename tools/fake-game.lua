@@ -96,6 +96,8 @@ local builtin = {
   ["_UNNAMED::VI_CHANGE_PLAYER_PED"] = function(_, e) fake.player = e return true end,
   ["ENTITY::DOES_ENTITY_EXIST"] = function(e) return e ~= nil and not e.deleted end,
   ["ENTITY::HAS_COLLISION_LOADED_AROUND_ENTITY"] = function(e) return e ~= nil and fake.collision end,
+  ["ENTITY::GET_ENTITY_LOD_DIST"] = function(e) return e.seen or 60 end,
+  ["ENTITY::SET_ENTITY_LOD_DIST"] = function(e, m) assert(math.type(m) == "integer" and m > 0 and m < 65536) e.seen = m end,
   ["ENTITY::GET_ENTITY_COORDS"] = function(e) return e and copy(e.pos) or {x = 0, y = 0, z = 0} end,
   ["ENTITY::GET_ENTITY_HEADING"] = function(e) return e and e.heading or 0 end,
   ["ENTITY::SET_ENTITY_HEADING"] = function(e, h) if e then e.heading = h end end,

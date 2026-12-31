@@ -333,3 +333,35 @@ test("PS5: what finds no room among the events goes the next frame, unless all i
   eq(sent("gtamap_take"), 3, "no more of them")
   ok(sent("gtamap_back") >= 1, "back")
 end)
+
+test("a big ball and what is on it are drawn from as far as its camera goes, and as before once they are off it", function()
+  for _, ps5 in ipairs({true, false}) do
+    W.load(9.5)   -- a PS5's ball stops growing at 10 here, where the size of its tables isn't known
+    if ps5 then W.ps5() end
+    local shed = W.thing("object", V.new(0, 25, 4), V.new(4, 4, 4), {seen = 45})
+    local tower = W.thing("object", V.new(5, 34, 4), V.new(4, 4, 4), {seen = 3000})
+    fake.press("PAGEDOWN")
+    ok(active(), "active: " .. tostring(fake.last_note()))
+    W.walk(0, 3, 600)
+    local round = fake.mod_vh.exports.round()
+    ok(W.ball.seen >= 3.2 + 4 * round.radius, "the ball: " .. tostring(W.ball.seen) .. " with a radius of " .. round.radius)
+    eq(shed.parent, W.ball, "the shed")
+    ok(shed.seen >= 3.2 + 4 * round.radius, "the shed: " .. shed.seen)
+    eq(tower.seen, 3000, "one that was seen from further away already")
+    fake.press("PAGEDOWN")
+    eq(shed.seen, 45, "the shed, afterwards")
+    eq(tower.seen, 3000, "the tower, afterwards")
+  end
+end)
+
+test("a small ball leaves the game's own distances alone", function()
+  W.load()
+  W.ps5()
+  local set, n = fake.natives["ENTITY::SET_ENTITY_LOD_DIST"], 0
+  fake.natives["ENTITY::SET_ENTITY_LOD_DIST"] = function(...) n = n + 1 set(...) end
+  local can = W.thing("object", V.new(0, 3, 0.1), V.new(0.05, 0.05, 0.1))
+  fake.press("PAGEDOWN")
+  W.walk(0, 2, 200)
+  eq(can.parent, W.ball, "the can")
+  eq(n, 0, "changes")
+end)

@@ -17,6 +17,9 @@ function C.pivot(player, ball, ground, radius)
   return V.new((player.x + ball.x) / 2, (player.y + ball.y) / 2, ground + C.UP + C.UP_BY * radius)
 end
 function C.distance(radius) return C.BACK + C.BACK_BY * radius end
+-- From how far away everything on a ball of RADIUS has to be drawn, m. The game may count a bit less than it is told.
+C.SEEN = 1.5
+function C.seen(radius) return C.SEEN * (C.distance(radius) + radius) end
 
 -- The way a camera turned by ROT looks (radians, rotation order 2).
 function C.look(rot) return V.apply(V.from_euler(rot), V.new(0, 1, 0)) end

@@ -92,6 +92,12 @@ local function own_again()
   end
 end
 
+-- ITEM off the ball: the game draws it no further than before. See look_far.
+local function near_again(item)
+  if item.seen_was then game.see_from(item.entity, item.seen_was) end
+  item.seen_to, item.seen_was = nil, nil
+end
+
 -- ITEM.original: ITEM.entity is only a copy of it, and it waits, hidden, where it was. ITEM.pin is the original's then.
 local function put_back(item)
   if item.piece then   -- the piece itself comes back with all the others, in stop()
@@ -107,6 +113,7 @@ local function put_back(item)
   item.entity = game.held(item.entity, item.pin)
   if not game.exists(item.entity) then return game.let_go(item.pin) end
   item.sunk = nil
+  near_again(item)
   game.detach(item.entity, item.pin == nil)   -- people and cars awake
   game.move(item.entity, item.pos)
   game.turn(item.entity, item.rot)
@@ -344,7 +351,7 @@ function bury(i)
   if old.piece then return put_back(old) end
   if old.original then
     game.delete(old.entity)
-    old.entity, old.original = old.original, nil
+    old.entity, old.original, old.seen_to, old.seen_was = old.original, nil, nil, nil   -- those were the copy's
     ball.buried[#ball.buried + 1] = old
     return
   end
@@ -353,6 +360,7 @@ function bury(i)
     old.lost = true
     return game.let_go(old.pin)
   end
+  near_again(old)
   game.detach(old.entity, old.pin == nil)   -- people and cars awake
   if old.car and game.sinks() then
     sink(old)
@@ -459,6 +467,30 @@ local function look_after()
   hold(e, item.offset, item.offset_rot)
 end
 
+-- The camera moves back as the ball grows, and the game stops drawing a small thing long before that: the ball itself, which
+-- is a small one drawn big, went first. So all of it is drawn from further away: the ball at once, one thing on it a frame.
+local FURTHER = 1.25   -- in steps, or a growing ball would need it every frame
+local function look_far()
+  local b = ball
+  local need = camera.seen(math.max(b.radius, b.reach / camera.BACK_BY))
+  local function far(t)   -- true when it was changed
+    if need <= (t.seen_to or 0) then return false end
+    local was = game.seen_from(t.entity)
+    if was >= need then t.seen_to = was return false end
+    t.seen_was, t.seen_to = t.seen_was or was, math.ceil(need * FURTHER)
+    game.see_from(t.entity, t.seen_to)
+    return true
+  end
+  local before = b.seen_to
+  if far(b) then vh.log(string.format("the ball, %.0f m, is drawn from up to %d m away; before %d", b.radius * 2, b.seen_to, before or b.seen_was)) end
+  b.far = (b.far or 0) % math.max(1, #b.items) + 1
+  local item = b.items[b.far]
+  if item and need > (item.seen_to or 0) then
+    if not item.original and not item.piece then item.entity = game.held(item.entity, item.pin) end
+    if game.exists(item.entity) then far(item) end
+  end
+end
+
 -- The ball ran into something that pushed it AWAY: hard hits in a row cost the items that stuck last, the outermost ones.
 local function crash(away, walk)
   local now = vh.ticks()
@@ -479,6 +511,7 @@ local function crash(away, walk)
     ball.count, ball.radii = ball.count - 1, ball.radii - size.radius(item.dims)
     if game.exists(item.entity) then
       local way, d = knock.way(away, i), item.dims
+      near_again(item)
       local mid = V.apply(V.from_euler(item.rot), V.scale(V.add(d.min, d.max), 0.5))
       game.detach(item.entity, true)
       game.move(item.entity, V.sub(V.add(ball.pos, way, ball.radius + size.longest(d) / 2 + 0.1), mid))
@@ -1349,6 +1382,7 @@ local function step()
   timed("scan", scan)
   if not ball then return end
   look_after()
+  look_far()
   look_home()
   if now >= ball.fit_at then
     ball.fit_at = now + BIG_SCAN_MS / 2

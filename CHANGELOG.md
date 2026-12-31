@@ -1,5 +1,9 @@
 # Changelog
 
+## Not released yet
+
+- A big ball no longer disappears when the camera is far back: it and what is on it are drawn from further away.
+
 ## PS5 0.1 (this fork, from 0.1.2)
 
 - Runs on a PS5 under VIModLoader, buildings and growing too. See [PS5.md](PS5.md).
